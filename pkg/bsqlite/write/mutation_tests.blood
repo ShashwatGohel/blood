@@ -2419,7 +2419,7 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
         assert connection_int(mut db, "SELECT x * 1000 + y FROM items WHERE id = 3")? == 31309i64
         assert connection_int(mut db, "SELECT count(*) FROM log")? == 4i64
 
-        // Negative controls: original table name, unknown qualifier, LHS qualification, bare alias, reserved keyword alias, missing/non-ident alias, DELETE AS, FROM clause.
+        // Negative controls: original table name, unknown qualifier, LHS qualification, bare alias, reserved keyword alias, missing/non-ident alias, FROM clause.
         for bad_nf in [
             "UPDATE items AS i SET x = 999 WHERE items.id = 1",
             "UPDATE items AS i SET x = items.x + 1 WHERE i.id = 1",
@@ -2463,7 +2463,6 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
             "UPDATE items SET items.x = 999 WHERE id = 1",
             "UPDATE items SET main.items.x = 999 WHERE id = 1",
             "UPDATE items AS i SET x = 999 FROM other WHERE i.id = other.k",
-            "DELETE FROM items AS i WHERE i.id = 1",
             "CREATE TRIGGER tr_bad AFTER INSERT ON items BEGIN UPDATE plain AS p SET b = 1 WHERE p.a = NEW.id; END",
         ] {
             assert (try db.exec(bad_sql)) is .Err(.Sql)
@@ -2628,6 +2627,52 @@ test "mutation UPDATE AS alias scoping, prepared paths, subqueries, RETURNING an
         let _ = db.exec("UPDATE sc AS i SET x = 50 WHERE EXISTS (SELECT 1 FROM other AS o WHERE o.k = main.i.id)")?
         assert connection_int(mut db, "SELECT x FROM sc WHERE id = 1")? == 50i64
         assert connection_int(mut db, "SELECT x FROM sc WHERE id = 2")? == 40i64
+    }
+}
+
+test "mutation DELETE AS alias scoping, prepared statements and RETURNING" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/db", "")?
+        defer Database.close(move db)
+        let _ = db.exec("""
+            CREATE TABLE items (id INTEGER PRIMARY KEY);
+            INSERT INTO items VALUES (1), (2), (3), (4);
+            CREATE TABLE other (k INTEGER);
+            INSERT INTO other VALUES (2);
+        """)?
+        for sql in [
+            "DELETE FROM items i WHERE i.id = 1",
+            "DELETE FROM items AS WHERE id = 1",
+        ] {
+            assert (try db.exec(sql)) is .Err(.Sql)
+        }
+        for sql in [
+            "DELETE FROM items AS i WHERE items.id = 1",
+            "DELETE FROM items AS i WHERE j.id = 1",
+            "DELETE FROM items AS i WHERE i.id = 1 RETURNING i.id",
+        ] {
+            assert (try db.exec(sql)) is .Err(.NotFound)
+        }
+        assert connection_int(mut db, "SELECT count(*) FROM items")? == 4i64
+
+        let _ = db.exec("DELETE FROM items AS i WHERE i.id = 1")?
+        assert connection_int(mut db, "SELECT count(*) FROM items WHERE id = 1")? == 0i64
+        let _ = db.exec("DELETE FROM items AS i WHERE EXISTS (SELECT 1 FROM other o WHERE o.k = i.id)")?
+        assert connection_int(mut db, "SELECT count(*) FROM items WHERE id = 2")? == 0i64
+
+        let stmt = db.prepare("DELETE FROM items AS i WHERE i.id = ?1")?
+        let result = try {
+            stmt.bind(1, .Int(3))?
+            assert stmt.step(mut db)? == .Done
+        }
+        checked_finish(move stmt, mut db)?
+        if result is .Err(e) { fail e }
+        assert connection_int(mut db, "SELECT count(*) FROM items")? == 1i64
+        assert connection_int(mut db, "SELECT id FROM items")? == 4i64
+
+        let ret = db.returning("DELETE FROM items AS i WHERE i.id = 4 RETURNING items.id")?
+        assert ret.len() == 1 && ret.cell(0, 0) is .Some(v) && v.as_i64() == .Some(4i64)
+        assert connection_int(mut db, "SELECT count(*) FROM items")? == 0i64
     }
 }
 
