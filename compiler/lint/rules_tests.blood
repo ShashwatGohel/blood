@@ -858,6 +858,37 @@ test "lint check_cfg_copies seeds closure params from CfgClosure.params and excl
     assert LintReport.count_rule(lint(open_own_sub, LintConfig.empty()), RuleId.RedundantSelfCopy) == 1u64
 }
 
+test "lint warns on on_input before a container closes a child" {
+    let src = """
+namespace ui;
+pub struct View<Msg> { msg: Msg }
+pub fn View.stack<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) { body(mut v) }
+pub fn View.on_input<Msg>(mut v: ui.View<Msg>, send: |u64| -> u64) {}
+pub fn View.text<Msg>(mut v: ui.View<Msg>) {}
+namespace demo;
+fn draw(mut v: ui.View<u64>, inside: bool) {
+    v.stack { mut child =>
+        if inside { child.on_input { e => e } }
+        child.text()
+        child.on_input { e => e }
+    }
+    v.on_input { e => e }
+}
+"""
+    let subject = snippet_subject(src, 4u32)?
+    let report = lint(subject, LintConfig.empty())
+    assert LintReport.count_rule(report, .UiInputBeforeChild) == 1
+    let assert .Some(hit) = id_find_rule(report, .UiInputBeforeChild)
+    assert hit.severity is .Warning
+    assert hit.site is .Expr { id } && subject.def.exprs[id.to_u64()] is std.meta.ExprNode.Call
+    let cfg = LintConfig.with_allowed([.UiInputBeforeChild])
+    assert LintReport.count_rule(lint(subject, cfg), .UiInputBeforeChild) == 0
+    let direct = src.replace("if inside { child.on_input { e => e } }", "child.on_input { e => e }")
+    assert LintReport.count_rule(lint(snippet_subject(direct, 4u32)?, LintConfig.empty()), .UiInputBeforeChild) == 1
+    let unrelated = src.replace("namespace ui;", "namespace other;").replace("ui.View", "other.View")
+    assert LintReport.count_rule(lint(snippet_subject(unrelated, 4u32)?, LintConfig.empty()), .UiInputBeforeChild) == 0
+}
+
 test "lint DivergingBinaryOperand warns on unreachable binary operands including coalesce precedence" {
     assert RuleId.code(.DivergingBinaryOperand) == "diverging_binary_operand"
     assert RuleId.ordinal(.DivergingBinaryOperand) == 61

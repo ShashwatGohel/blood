@@ -366,6 +366,7 @@ priv struct PerfIdiomCtx {
     priv check_while_push: bool
     priv check_map_double_probe: bool
     priv check_manual_for_else: bool
+    priv check_ui_input: bool
     priv has_synthetic: bool
     priv reserved_loops: Set<u32> = Set.new<u32>()
     priv dot_members: Option<Map<u32, str>> = .None
@@ -2046,6 +2047,40 @@ priv fn id_check_manual_for_else(subject: LintSubject, mut ctx: PerfIdiomCtx, le
         "manual search loop sets `${shown}` and breaks; use `for ... else`",
         "write `let ${shown} = for ... { ... break ${flipped} } else { ${init_str} }`")
 }
+/// A container body starts with no closed child. Only inspect its first statement, since
+/// an earlier call could have closed a child even when it is a user-defined helper.
+priv fn id_check_ui_input(
+    subject: LintSubject,
+    mut ctx: PerfIdiomCtx,
+    container: u32,
+    mut out: LintReport,
+) {
+    let exprs = subject.def.exprs
+    let std.meta.ExprNode.Call { callee, has_member, member, args, .. } = exprs[container.to_u64()] else { return }
+    if args.len() == 0 { return }
+    let body = args[args.len() - 1].value
+    if body.id >= exprs.len() { return }
+    let std.meta.ExprNode.Closure { closure } = exprs[body.id] else { return }
+    if closure.params.len() == 0 { return }
+    let first = id_first_stmt(exprs, closure.body) ?? return
+    let input = if exprs[first.id] is std.meta.ExprNode.If { cond, then_branch, .. } {
+        if !id_expr_is_pure_bound(exprs, cond, 0) { return }
+        id_first_stmt(exprs, then_branch) ?? return
+    } else { first }
+    let std.meta.ExprNode.Call { callee: handler, has_member: dot, member: method, args: handler_args, .. } = exprs[input.id] else { return }
+    if handler_args.len() == 0 || handler_args[0].value.id >= exprs.len() { return }
+    let std.meta.ExprNode.Local { name } = exprs[handler_args[0].value.id] else { return }
+    if name != closure.params[0].name { return }
+    if !id_call_maybe_leaf(subject, mut ctx, input.id.to_u32(), handler, dot, method, "on_input") { return }
+    let target = id_resolved_call_name(subject, mut ctx, input.id.to_u32(), handler, dot, method)
+    if target != "ui.View.on_input" { return }
+    let parent = id_resolved_call_name(subject, mut ctx, container, callee, has_member, member)
+    if !parent.starts_with("ui.View.") { return }
+    flag_finding(mut out, .UiInputBeforeChild, subject.def_name, .Expr { id: input.id.to_u32() },
+        "`on_input` has no closed child to attach to here",
+        "move `on_input` after the container closes to handle its input, or after a child to handle that child")
+}
+
 priv fn walk_perf_idioms_expr(
     subject: LintSubject,
     mut ctx: PerfIdiomCtx,
@@ -2178,6 +2213,9 @@ priv fn walk_perf_idioms_expr(
                 blood.push_expr_id(mut stack, scrutinee)
             }
             std.meta.ExprNode.Call { args, .. } => {
+                if ctx.check_ui_input && !(ctx.has_synthetic && synthetic.contains(eid)) {
+                    id_check_ui_input(subject, mut ctx, eid, mut out)
+                }
                 let ai = args.len()
                 while ai > 0u64 {
                     ai -= 1u64
@@ -2230,6 +2268,7 @@ priv fn check_perf_idioms(
         check_while_push: rule_on(allowed_mask, RuleId.WhilePushGrow),
         check_map_double_probe: rule_on(allowed_mask, RuleId.MapDoubleProbe),
         check_manual_for_else: rule_on(allowed_mask, RuleId.ManualForElse),
+        check_ui_input: rule_on(allowed_mask, RuleId.UiInputBeforeChild),
         has_synthetic,
         perf_idx: std.mem.replace<Option<PerfIndex>>(mut shared_index, .None),
     }

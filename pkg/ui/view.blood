@@ -1931,7 +1931,8 @@ pub fn InputMask.difference(m: ui.InputMask, other: ui.InputMask) -> ui.InputMas
 
 /// Attaches a raw input handler to the node just closed in the current `View.scope`, containers
 /// included (unlike `View.on_click` and `View.on_drag`, calling `on_input` inside an open container
-/// before any child closes is a no-op).
+/// before any child closes is a no-op). `blood lint` warns with `ui_input_before_child` when
+/// the first statement of a container body attaches an input handler before a child closes.
 /// No-op before any node is closed in the current container or scope, or on `Scroll` containers
 /// (wrap a `scroll` in a `col` or `stack` to intercept its input).
 ///

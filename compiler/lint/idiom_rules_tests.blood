@@ -1145,6 +1145,7 @@ test "lint idiom helpers: reuse shared open_dot and fail closed on oversized chi
         check_while_push: false,
         check_map_double_probe: false,
         check_manual_for_else: false,
+        check_ui_input: false,
         has_synthetic: false,
         perf_idx: .Some(seeded),
     }
